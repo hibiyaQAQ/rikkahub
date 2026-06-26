@@ -35,10 +35,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -85,19 +89,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.ModelType
-import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.ImageModeration
+import me.rerere.ai.ui.ImageQuality
+import me.rerere.ai.ui.ImageSize
 import me.rerere.common.android.appTempFolder
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.ArrowUp02
+import me.rerere.hugeicons.stroke.Bookmark02
+import me.rerere.hugeicons.stroke.BookmarkAdd02
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Colors
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FloppyDisk
 import me.rerere.hugeicons.stroke.Image03
+import me.rerere.hugeicons.stroke.Link01
 import me.rerere.hugeicons.stroke.Tools
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.ImgGenPromptPreset
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.files.FileUtils
 import me.rerere.rikkahub.data.files.FilesManager
@@ -239,12 +249,18 @@ private fun ImageGenScreen(
 ) {
     val prompt by vm.prompt.collectAsStateWithLifecycle()
     val numberOfImages by vm.numberOfImages.collectAsStateWithLifecycle()
-    val aspectRatio by vm.aspectRatio.collectAsStateWithLifecycle()
+    val imageSize by vm.imageSize.collectAsStateWithLifecycle()
+    val imageQuality by vm.imageQuality.collectAsStateWithLifecycle()
+    val imageModeration by vm.imageModeration.collectAsStateWithLifecycle()
     val isGenerating by vm.isGenerating.collectAsStateWithLifecycle()
     val currentGeneratedImages by vm.currentGeneratedImages.collectAsStateWithLifecycle()
     val referenceImages by vm.referenceImages.collectAsStateWithLifecycle()
+    val referenceImageUrls by vm.referenceImageUrls.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val settings by vm.settingsStore.settingsFlow.collectAsStateWithLifecycle()
+    val concurrentEnabled by vm.concurrentEnabled.collectAsStateWithLifecycle()
+    val concurrentCount by vm.concurrentCount.collectAsStateWithLifecycle()
+    val batchProgress by vm.batchProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -270,42 +286,44 @@ private fun ImageGenScreen(
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                (0 until minOf(2, currentGeneratedImages.size)).forEach { index ->
-                    val image = currentGeneratedImages[index]
-                    var showPreview by remember { mutableStateOf(false) }
-                    AsyncImage(
-                        model = File(image.filePath),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showPreview = true },
-                        contentScale = ContentScale.Crop
-                    )
-
-                    if (showPreview) {
-                        ImagePreviewDialog(
-                            images = listOf(image.filePath),
-                            onDismissRequest = { showPreview = false },
-                        )
+            if (currentGeneratedImages.isEmpty()) {
+                if (isGenerating) {
+                    ContainedLoadingIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    currentGeneratedImages.chunked(2).forEach { row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            row.forEach { image ->
+                                GeneratedImageCard(
+                                    image = image,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                    if (isGenerating) {
+                        Box(modifier = Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
+                            ContainedLoadingIndicator()
+                        }
                     }
                 }
             }
-            if (isGenerating) {
-                ContainedLoadingIndicator(
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
         }
+        batchProgress?.let { progress ->
+            BatchProgressBar(progress = progress)
+        }
+
         InputBar(
             prompt = prompt,
             vm = vm,
             isGenerating = isGenerating,
             referenceImages = referenceImages,
+            referenceImageUrls = referenceImageUrls,
             settings = settings,
             onShowSettings = { showSettingsSheet = true },
             modifier = Modifier
@@ -317,7 +335,11 @@ private fun ImageGenScreen(
             vm = vm,
             settings = settings,
             numberOfImages = numberOfImages,
-            aspectRatio = aspectRatio,
+            imageSize = imageSize,
+            imageQuality = imageQuality,
+            imageModeration = imageModeration,
+            concurrentEnabled = concurrentEnabled,
+            concurrentCount = concurrentCount,
             scope = scope,
             sheetState = sheetState,
             onDismiss = { showSettingsSheet = false }
@@ -326,17 +348,66 @@ private fun ImageGenScreen(
 }
 
 @Composable
+private fun UrlInputDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var urlText by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Image URL") },
+        text = {
+            OutlinedTextField(
+                value = urlText,
+                onValueChange = { urlText = it },
+                placeholder = { Text("https://example.com/image.png") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Image URL") },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (urlText.isNotBlank()) {
+                        onConfirm(urlText.trim())
+                        onDismiss()
+                    }
+                }
+            ) { Text("Add") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
 private fun InputBar(
     prompt: String,
     vm: ImgGenVM,
     isGenerating: Boolean,
     referenceImages: List<String>,
+    referenceImageUrls: List<String>,
     settings: Settings,
     onShowSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showUrlDialog by remember { mutableStateOf(false) }
+    var showPresetsSheet by remember { mutableStateOf(false) }
+
+    if (showPresetsSheet) {
+        PresetsBottomSheet(
+            vm = vm,
+            presets = settings.imgGenPromptPresets,
+            currentPrompt = prompt,
+            currentUrls = referenceImageUrls,
+            onDismiss = { showPresetsSheet = false }
+        )
+    }
+
     val imagePickerLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { selectedUris ->
             if (selectedUris.isNotEmpty()) {
@@ -359,6 +430,13 @@ private fun InputBar(
             }
         }
 
+    if (showUrlDialog) {
+        UrlInputDialog(
+            onDismiss = { showUrlDialog = false },
+            onConfirm = { vm.addReferenceImageUrl(it) }
+        )
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -367,6 +445,13 @@ private fun InputBar(
             ReferenceImagesRow(
                 images = referenceImages,
                 onRemove = vm::removeReferenceImage
+            )
+        }
+
+        if (referenceImageUrls.isNotEmpty()) {
+            ReferenceUrlsRow(
+                urls = referenceImageUrls,
+                onRemove = vm::removeReferenceImageUrl
             )
         }
 
@@ -402,18 +487,28 @@ private fun InputBar(
                 }
             )
 
-            IconButton(
-                onClick = onShowSettings
-            ) {
+            IconButton(onClick = onShowSettings) {
                 Icon(HugeIcons.Tools, null)
             }
 
-            IconButton(
-                onClick = { imagePickerLauncher.launch("image/*") }
-            ) {
+            IconButton(onClick = { imagePickerLauncher.launch("image/*") }) {
                 Icon(
                     imageVector = HugeIcons.Add01,
-                    contentDescription = "Add reference image"
+                    contentDescription = "Add reference image from gallery"
+                )
+            }
+
+            IconButton(onClick = { showUrlDialog = true }) {
+                Icon(
+                    imageVector = HugeIcons.Link01,
+                    contentDescription = "Add reference image URL"
+                )
+            }
+
+            IconButton(onClick = { showPresetsSheet = true }) {
+                Icon(
+                    imageVector = HugeIcons.Bookmark02,
+                    contentDescription = "Saved presets"
                 )
             }
 
@@ -423,10 +518,10 @@ private fun InputBar(
             Surface(
                 onClick = {
                     if (!isGenerating) {
-                        if (referenceImages.isEmpty()) {
-                            vm.generateImage()
-                        } else {
-                            vm.editImage()
+                        when {
+                            referenceImageUrls.isNotEmpty() -> vm.editImageWithUrls()
+                            referenceImages.isNotEmpty() -> vm.editImage()
+                            else -> vm.generateImage()
                         }
                     } else {
                         vm.cancelGeneration()
@@ -457,6 +552,61 @@ private fun InputBar(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GeneratedImageCard(
+    image: GeneratedImage,
+    modifier: Modifier = Modifier,
+) {
+    if (image.error != null) {
+        var expanded by remember { mutableStateOf(false) }
+        Surface(
+            modifier = modifier.aspectRatio(1f),
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+            onClick = { expanded = !expanded }
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(12.dp)) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.Cancel01,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        text = image.error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    } else {
+        var showPreview by remember { mutableStateOf(false) }
+        AsyncImage(
+            model = File(image.filePath),
+            contentDescription = null,
+            modifier = modifier
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { showPreview = true },
+            contentScale = ContentScale.Crop
+        )
+        if (showPreview) {
+            ImagePreviewDialog(
+                images = listOf(image.filePath),
+                onDismissRequest = { showPreview = false },
+            )
         }
     }
 }
@@ -504,6 +654,61 @@ private fun ReferenceImagesRow(
                                 modifier = Modifier.size(12.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReferenceUrlsRow(
+    urls: List<String>,
+    onRemove: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        urls.forEach { url ->
+            Surface(
+                modifier = Modifier.height(56.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    AsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = url.takeLast(20).let { if (url.length > 20) "…$it" else it },
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.width(80.dp),
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    IconButton(
+                        onClick = { onRemove(url) },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Delete01,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
             }
@@ -684,11 +889,19 @@ private fun SettingsBottomSheet(
     vm: ImgGenVM,
     settings: Settings,
     numberOfImages: Int,
-    aspectRatio: ImageAspectRatio,
+    imageSize: ImageSize,
+    imageQuality: ImageQuality,
+    imageModeration: ImageModeration,
+    concurrentEnabled: Boolean,
+    concurrentCount: Int,
     scope: CoroutineScope,
     sheetState: SheetState,
     onDismiss: () -> Unit
 ) {
+    val customApiBaseUrl by vm.customApiBaseUrl.collectAsStateWithLifecycle()
+    val customApiKey by vm.customApiKey.collectAsStateWithLifecycle()
+    val customModelId by vm.customModelId.collectAsStateWithLifecycle()
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -697,6 +910,7 @@ private fun SettingsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .imePadding(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -707,6 +921,7 @@ private fun SettingsBottomSheet(
                 fontWeight = FontWeight.Bold
             )
 
+            // 标准提供商流程的模型选择
             FormItem(
                 label = { Text(stringResource(R.string.imggen_page_model_selection)) },
                 description = { Text(stringResource(R.string.imggen_page_model_selection_desc)) }
@@ -737,35 +952,410 @@ private fun SettingsBottomSheet(
                 )
             }
 
+            // 尺寸选择，替代旧的宽高比选项
             FormItem(
-                label = { Text(stringResource(R.string.imggen_page_aspect_ratio)) },
-                description = { Text(stringResource(R.string.imggen_page_aspect_ratio_desc)) }
+                label = { Text("Image Size") },
+                description = { Text("Select output resolution. Larger sizes take more time.") }
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    ImageAspectRatio.entries.forEach { ratio ->
+                    ImageSizeGroup(listOf(
+                        ImageSize.SQUARE_1024,
+                        ImageSize.LANDSCAPE_1536x1024,
+                        ImageSize.PORTRAIT_1024x1536,
+                    ), imageSize, vm::updateImageSize)
+                    ImageSizeGroup(listOf(
+                        ImageSize.SQUARE_2048,
+                        ImageSize.LANDSCAPE_2048x1152,
+                        ImageSize.PORTRAIT_1152x2048,
+                    ), imageSize, vm::updateImageSize)
+                    ImageSizeGroup(listOf(
+                        ImageSize.LANDSCAPE_3840x2160,
+                        ImageSize.PORTRAIT_2160x3840,
+                    ), imageSize, vm::updateImageSize)
+                    FilterChip(
+                        selected = imageSize == ImageSize.AUTO,
+                        onClick = { vm.updateImageSize(ImageSize.AUTO) },
+                        label = { Text("Auto") }
+                    )
+                }
+            }
+
+            // 图片质量选择
+            FormItem(
+                label = { Text("Quality") },
+                description = { Text("Higher quality takes longer and costs more tokens.") }
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ImageQuality.entries.forEach { q ->
                         FilterChip(
-                            selected = aspectRatio == ratio,
-                            onClick = { vm.updateAspectRatio(ratio) },
-                            label = {
-                                Text(
-                                    stringResource(
-                                        when (ratio) {
-                                            ImageAspectRatio.SQUARE -> R.string.imggen_page_aspect_ratio_square
-                                            ImageAspectRatio.LANDSCAPE -> R.string.imggen_page_aspect_ratio_landscape
-                                            ImageAspectRatio.PORTRAIT -> R.string.imggen_page_aspect_ratio_portrait
-                                        }
-                                    )
-                                )
-                            }
+                            selected = imageQuality == q,
+                            onClick = { vm.updateImageQuality(q) },
+                            label = { Text(q.apiValue.replaceFirstChar { it.uppercase() }) }
                         )
                     }
                 }
             }
 
+            // 内容审核强度选择
+            FormItem(
+                label = { Text("Moderation") },
+                description = { Text("'Low' reduces filtering strictness for some content.") }
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ImageModeration.entries.forEach { m ->
+                        FilterChip(
+                            selected = imageModeration == m,
+                            onClick = { vm.updateImageModeration(m) },
+                            label = { Text(m.apiValue.replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // URL 参考图编辑专用并发设置
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Concurrent Requests",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "URL-based editing only. Sends multiple independent requests simultaneously instead of a single request with n>1.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = concurrentEnabled,
+                    onCheckedChange = vm::updateConcurrentEnabled,
+                    modifier = Modifier.padding(start = 12.dp)
+                )
+            }
+
+            if (concurrentEnabled) {
+                FormItem(
+                    label = { Text("Concurrency") },
+                    description = { Text("Number of simultaneous requests (1–250). Total images = n × concurrency.") }
+                ) {
+                    OutlinedNumberInput(
+                        value = concurrentCount,
+                        onValueChange = vm::updateConcurrentCount,
+                        modifier = Modifier.width(120.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            // URL 参考图编辑专用自定义 API 覆盖设置
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Custom API Override",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                // 标记当前会使用哪个接口
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (customApiBaseUrl.isNotBlank())
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    else
+                        MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = if (customApiBaseUrl.isNotBlank()) "Custom" else "Provider",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (customApiBaseUrl.isNotBlank())
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        else
+                            MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = "When using URL image references (link icon), the selected provider above is used by default. " +
+                       "Fill in Base URL below to override with a custom OpenAI-compatible endpoint instead.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FormItem(
+                label = { Text("Base URL") },
+                description = { Text("Leave blank to use the provider selected above") }
+            ) {
+                OutlinedTextField(
+                    value = customApiBaseUrl,
+                    onValueChange = vm::updateCustomApiBaseUrl,
+                    placeholder = { Text("https://api.example.com/v1") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            if (customApiBaseUrl.isNotBlank()) {
+                FormItem(label = { Text("API Key") }) {
+                    OutlinedTextField(
+                        value = customApiKey,
+                        onValueChange = vm::updateCustomApiKey,
+                        placeholder = { Text("sk-...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                FormItem(label = { Text("Model ID") }) {
+                    OutlinedTextField(
+                        value = customModelId,
+                        onValueChange = vm::updateCustomModelId,
+                        placeholder = { Text("gpt-image-2") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ImageSizeGroup(
+    sizes: List<ImageSize>,
+    selected: ImageSize,
+    onSelect: (ImageSize) -> Unit,
+) {
+    sizes.forEach { size ->
+        FilterChip(
+            selected = selected == size,
+            onClick = { onSelect(size) },
+            label = { Text(size.sizeString) }
+        )
+    }
+}
+
+@Composable
+private fun BatchProgressBar(progress: BatchProgress) {
+    val done = progress.succeeded + progress.failed
+    val fraction = if (progress.total > 0) done.toFloat() / progress.total.toFloat() else 0f
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (progress.inProgress > 0) {
+                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Text("${progress.inProgress} 进行中", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            }
+            if (progress.succeeded > 0) {
+                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.tertiaryContainer) {
+                    Text("✓ ${progress.succeeded} 成功", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            }
+            if (progress.failed > 0) {
+                Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                    Text("✗ ${progress.failed} 失败", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "$done / ${progress.total}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun PresetsBottomSheet(
+    vm: ImgGenVM,
+    presets: List<ImgGenPromptPreset>,
+    currentPrompt: String,
+    currentUrls: List<String>,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Expanded)
+    var saveNameText by remember { mutableStateOf("") }
+    var showSaveSection by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 32.dp)
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Saved Presets",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { showSaveSection = !showSaveSection }) {
+                    Icon(HugeIcons.BookmarkAdd02, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save current")
+                }
+            }
+
+            if (showSaveSection) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = saveNameText,
+                        onValueChange = { saveNameText = it },
+                        placeholder = { Text(currentPrompt.take(20).ifBlank { "Preset name" }) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        label = { Text("Name (optional)") }
+                    )
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            vm.savePromptPreset(saveNameText)
+                            saveNameText = ""
+                            showSaveSection = false
+                        },
+                        enabled = currentPrompt.isNotBlank() || currentUrls.isNotEmpty()
+                    ) {
+                        Text("Save")
+                    }
+                }
+                if (currentUrls.isNotEmpty()) {
+                    Text(
+                        text = "Will save prompt + ${currentUrls.size} URL(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            if (presets.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No saved presets yet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                presets.sortedByDescending { it.createdAt }.forEach { preset ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = preset.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                                if (preset.prompt.isNotBlank()) {
+                                    Text(
+                                        text = preset.prompt.take(60) + if (preset.prompt.length > 60) "…" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
+                                }
+                                if (preset.imageUrls.isNotEmpty()) {
+                                    Text(
+                                        text = "${preset.imageUrls.size} URL(s)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            TextButton(onClick = {
+                                vm.loadPromptPreset(preset)
+                                onDismiss()
+                            }) { Text("Load") }
+                            IconButton(
+                                onClick = { vm.deletePromptPreset(preset.id) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    HugeIcons.Delete01,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

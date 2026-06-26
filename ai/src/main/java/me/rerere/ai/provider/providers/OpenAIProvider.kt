@@ -17,6 +17,7 @@ import kotlinx.serialization.json.putJsonArray
 import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.EmbeddingGenerationResult
 import me.rerere.ai.provider.ImageEditParams
+import me.rerere.ai.provider.ImageEditWithUrlParams
 import me.rerere.ai.provider.ImageGenerationParams
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.Provider
@@ -24,7 +25,9 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.openai.ChatCompletionsAPI
 import me.rerere.ai.provider.providers.openai.ResponseAPI
-import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.ImageModeration
+import me.rerere.ai.ui.ImageQuality
+import me.rerere.ai.ui.ImageSize
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
@@ -42,6 +45,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -216,13 +220,13 @@ class OpenAIProvider(
                 put("model", params.model.modelId)
                 put("prompt", params.prompt)
                 put("n", params.numOfImages)
-                put(
-                    "size", when (params.aspectRatio) {
-                        ImageAspectRatio.SQUARE -> "1024x1024"
-                        ImageAspectRatio.LANDSCAPE -> "1536x1024"
-                        ImageAspectRatio.PORTRAIT -> "1024x1536"
-                    }
-                )
+                put("size", params.size.sizeString)
+                if (params.quality != ImageQuality.AUTO) {
+                    put("quality", params.quality.apiValue)
+                }
+                if (params.moderation != ImageModeration.AUTO) {
+                    put("moderation", params.moderation.apiValue)
+                }
             }
                 .mergeCustomBody(params.customBody)
         )
@@ -233,13 +237,14 @@ class OpenAIProvider(
             .url("${providerSetting.baseUrl}/images/generations")
             .headers(params.customHeaders.toHeaders())
             .addHeader("Authorization", "Bearer $key")
+            .addHeader("Accept", "application/json")
             .addHeader("Content-Type", "application/json")
             .post(requestBody.toRequestBody("application/json".toMediaType()))
             .configureReferHeaders(providerSetting.baseUrl)
             .build()
 
         val items = withContext(Dispatchers.IO) {
-            val response = client.newCall(request).await()
+            val response = executeImageCall(request)
             if (!response.isSuccessful) {
                 error("Failed to generate image: ${response.code} ${response.body?.string()}")
             }
@@ -266,13 +271,15 @@ class OpenAIProvider(
             .addFormDataPart("model", params.model.modelId)
             .addFormDataPart("prompt", params.prompt)
             .addFormDataPart("n", params.numOfImages.toString())
-            .addFormDataPart(
-                "size", when (params.aspectRatio) {
-                    ImageAspectRatio.SQUARE -> "1024x1024"
-                    ImageAspectRatio.LANDSCAPE -> "1536x1024"
-                    ImageAspectRatio.PORTRAIT -> "1024x1536"
+            .addFormDataPart("size", params.size.sizeString)
+            .apply {
+                if (params.quality != ImageQuality.AUTO) {
+                    addFormDataPart("quality", params.quality.apiValue)
                 }
-            )
+                if (params.moderation != ImageModeration.AUTO) {
+                    addFormDataPart("moderation", params.moderation.apiValue)
+                }
+            }
 
         val imageFieldName = if (params.images.size == 1) "image" else "image[]"
         params.images.forEach { path ->
@@ -307,9 +314,66 @@ class OpenAIProvider(
             .build()
 
         val items = withContext(Dispatchers.IO) {
-            val response = client.newCall(request).await()
+            val response = executeImageCall(request)
             if (!response.isSuccessful) {
                 error("Failed to edit image: ${response.code} ${response.body?.string()}")
+            }
+            parseImageResponse(response.body.string())
+        }
+
+        items.forEach { emit(it) }
+    }
+
+    override suspend fun editImageWithUrls(
+        providerSetting: ProviderSetting,
+        params: ImageEditWithUrlParams,
+    ): Flow<ImageGenerationItem> = flow {
+        require(providerSetting is ProviderSetting.OpenAI) {
+            "Expected OpenAI provider setting"
+        }
+        require(params.imageUrls.isNotEmpty()) {
+            "At least one image URL is required"
+        }
+
+        val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+
+        val requestBody = json.encodeToString(
+            buildJsonObject {
+                put("model", params.modelId)
+                put("prompt", params.prompt)
+                put("n", params.numOfImages)
+                put("size", params.size.sizeString)
+                if (params.quality != ImageQuality.AUTO) {
+                    put("quality", params.quality.apiValue)
+                }
+                if (params.moderation != ImageModeration.AUTO) {
+                    put("moderation", params.moderation.apiValue)
+                }
+                putJsonArray("images") {
+                    params.imageUrls.forEach { url ->
+                        add(buildJsonObject { put("image_url", url) })
+                    }
+                }
+            }
+                .mergeCustomBody(params.customBody)
+        )
+
+        Log.i(TAG, "editImageWithUrls: $requestBody")
+
+        val request = Request.Builder()
+            .url("${providerSetting.baseUrl}/images/edits")
+            .headers(params.customHeaders.toHeaders())
+            .addHeader("Authorization", "Bearer $key")
+            .addHeader("Accept", "application/json")
+            .addHeader("Content-Type", "application/json")
+            .post(requestBody.toRequestBody("application/json".toMediaType()))
+            .configureReferHeaders(providerSetting.baseUrl)
+            .build()
+
+        val items = withContext(Dispatchers.IO) {
+            val response = executeImageCall(request)
+            if (!response.isSuccessful) {
+                error("Failed to edit image with URLs: ${response.code} ${response.body?.string()}")
             }
             parseImageResponse(response.body.string())
         }
@@ -345,7 +409,7 @@ class OpenAIProvider(
             .get()
             .build()
 
-        val response = client.newCall(request).await()
+        val response = executeImageCall(request)
         if (!response.isSuccessful) {
             error("Failed to download generated image: ${response.code} ${response.body.string()}")
         }
@@ -358,6 +422,12 @@ class OpenAIProvider(
             data = base64,
             mimeType = mimeType
         )
+    }
+
+    private suspend fun executeImageCall(request: Request): okhttp3.Response {
+        return client.newCall(request).apply {
+            timeout().timeout(IMAGE_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        }.await()
     }
 
     private fun File.imageMediaType(): String = when (extension.lowercase()) {
@@ -374,5 +444,6 @@ class OpenAIProvider(
 
     companion object {
         private val SUPPORTED_EDIT_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+        private const val IMAGE_CALL_TIMEOUT_SECONDS = 20 * 60L
     }
 }

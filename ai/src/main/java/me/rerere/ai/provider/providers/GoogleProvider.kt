@@ -39,7 +39,7 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.providers.vertex.ServiceAccountTokenProvider
 import me.rerere.ai.registry.ModelRegistry
 import me.rerere.ai.ui.GoogleThoughtMetadata
-import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.ImageSize
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
@@ -766,10 +766,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 putJsonObject("parameters") {
                     put("sampleCount", params.numOfImages)
                     put(
-                        "aspectRatio", when (params.aspectRatio) {
-                            ImageAspectRatio.SQUARE -> "1:1"
-                            ImageAspectRatio.LANDSCAPE -> "16:9"
-                            ImageAspectRatio.PORTRAIT -> "9:16"
+                        "aspectRatio", when (params.size) {
+                            ImageSize.PORTRAIT_1024x1536, ImageSize.PORTRAIT_1152x2048, ImageSize.PORTRAIT_2160x3840 -> "9:16"
+                            ImageSize.SQUARE_1024, ImageSize.SQUARE_2048, ImageSize.AUTO -> "1:1"
+                            else -> "16:9"
                         }
                     )
                 }

@@ -150,6 +150,13 @@ class SettingsStore(
 
         // 赞助提醒
         val SPONSOR_ALERT_DISMISSED_AT = intPreferencesKey("sponsor_alert_dismissed_at")
+
+        val IMG_GEN_CUSTOM_BASE_URL = stringPreferencesKey("img_gen_custom_base_url")
+        val IMG_GEN_CUSTOM_API_KEY = stringPreferencesKey("img_gen_custom_api_key")
+        val IMG_GEN_CUSTOM_MODEL_ID = stringPreferencesKey("img_gen_custom_model_id")
+        val IMG_GEN_CONCURRENT_ENABLED = booleanPreferencesKey("img_gen_concurrent_enabled")
+        val IMG_GEN_CONCURRENT_COUNT = intPreferencesKey("img_gen_concurrent_count")
+        val IMG_GEN_PROMPT_PRESETS = stringPreferencesKey("img_gen_prompt_presets")
     }
 
     private val dataStore = context.settingsStore
@@ -243,6 +250,14 @@ class SettingsStore(
                 } ?: BackupReminderConfig(),
                 launchCount = preferences[LAUNCH_COUNT] ?: 0,
                 sponsorAlertDismissedAt = preferences[SPONSOR_ALERT_DISMISSED_AT] ?: 0,
+                imgGenCustomBaseUrl = preferences[IMG_GEN_CUSTOM_BASE_URL] ?: "",
+                imgGenCustomApiKey = preferences[IMG_GEN_CUSTOM_API_KEY] ?: "",
+                imgGenCustomModelId = preferences[IMG_GEN_CUSTOM_MODEL_ID] ?: "gpt-image-2",
+                imgGenConcurrentEnabled = preferences[IMG_GEN_CONCURRENT_ENABLED] == true,
+                imgGenConcurrentCount = preferences[IMG_GEN_CONCURRENT_COUNT] ?: 4,
+                imgGenPromptPresets = preferences[IMG_GEN_PROMPT_PRESETS]?.let {
+                    JsonInstant.decodeFromString(it)
+                } ?: emptyList(),
             )
         }
         .map {
@@ -411,6 +426,12 @@ class SettingsStore(
             preferences[BACKUP_REMINDER_CONFIG] = JsonInstant.encodeToString(settings.backupReminderConfig)
             preferences[LAUNCH_COUNT] = settings.launchCount
             preferences[SPONSOR_ALERT_DISMISSED_AT] = settings.sponsorAlertDismissedAt
+            preferences[IMG_GEN_CUSTOM_BASE_URL] = settings.imgGenCustomBaseUrl
+            preferences[IMG_GEN_CUSTOM_API_KEY] = settings.imgGenCustomApiKey
+            preferences[IMG_GEN_CUSTOM_MODEL_ID] = settings.imgGenCustomModelId
+            preferences[IMG_GEN_CONCURRENT_ENABLED] = settings.imgGenConcurrentEnabled
+            preferences[IMG_GEN_CONCURRENT_COUNT] = settings.imgGenConcurrentCount
+            preferences[IMG_GEN_PROMPT_PRESETS] = JsonInstant.encodeToString(settings.imgGenPromptPresets)
         }
     }
 
@@ -491,6 +512,15 @@ class SettingsStore(
 }
 
 @Serializable
+data class ImgGenPromptPreset(
+    val id: String = "",
+    val name: String = "",
+    val prompt: String = "",
+    val imageUrls: List<String> = emptyList(),
+    val createdAt: Long = 0L
+)
+
+@Serializable
 data class Settings(
     @Transient
     val init: Boolean = false,
@@ -541,6 +571,12 @@ data class Settings(
     val backupReminderConfig: BackupReminderConfig = BackupReminderConfig(),
     val launchCount: Int = 0,
     val sponsorAlertDismissedAt: Int = 0,
+    val imgGenCustomBaseUrl: String = "",
+    val imgGenCustomApiKey: String = "",
+    val imgGenCustomModelId: String = "gpt-image-2",
+    val imgGenConcurrentEnabled: Boolean = false,
+    val imgGenConcurrentCount: Int = 4,
+    val imgGenPromptPresets: List<ImgGenPromptPreset> = emptyList(),
 ) {
     companion object {
         // 构造一个用于初始化的settings, 但它不能用于保存，防止使用初始值存储

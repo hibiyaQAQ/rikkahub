@@ -5,7 +5,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
-import me.rerere.ai.ui.ImageAspectRatio
+import me.rerere.ai.ui.ImageModeration
+import me.rerere.ai.ui.ImageQuality
+import me.rerere.ai.ui.ImageSize
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.MessageChunk
 import me.rerere.ai.ui.UIMessage
@@ -49,6 +51,13 @@ interface Provider<T : ProviderSetting> {
     ): Flow<ImageGenerationItem> {
         error("Image edit is not supported")
     }
+
+    suspend fun editImageWithUrls(
+        providerSetting: ProviderSetting,
+        params: ImageEditWithUrlParams,
+    ): Flow<ImageGenerationItem> {
+        error("URL-based image edit is not supported")
+    }
 }
 
 @Serializable
@@ -68,7 +77,9 @@ data class ImageGenerationParams(
     val model: Model,
     val prompt: String,
     val numOfImages: Int = 1,
-    val aspectRatio: ImageAspectRatio = ImageAspectRatio.SQUARE,
+    val size: ImageSize = ImageSize.SQUARE_1024,
+    val quality: ImageQuality = ImageQuality.AUTO,
+    val moderation: ImageModeration = ImageModeration.AUTO,
     val partialImages: Int = 2,
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
@@ -80,8 +91,24 @@ data class ImageEditParams(
     val prompt: String,
     val images: List<String>,
     val numOfImages: Int = 1,
-    val aspectRatio: ImageAspectRatio = ImageAspectRatio.SQUARE,
+    val size: ImageSize = ImageSize.SQUARE_1024,
+    val quality: ImageQuality = ImageQuality.AUTO,
+    val moderation: ImageModeration = ImageModeration.AUTO,
     val partialImages: Int = 2,
+    val customHeaders: List<CustomHeader> = emptyList(),
+    val customBody: List<CustomBody> = emptyList(),
+)
+
+/** URL 参考图编辑：使用 image_url JSON 请求，而不是 multipart 上传。 */
+@Serializable
+data class ImageEditWithUrlParams(
+    val modelId: String,
+    val prompt: String,
+    val imageUrls: List<String>,
+    val numOfImages: Int = 1,
+    val size: ImageSize = ImageSize.SQUARE_1024,
+    val quality: ImageQuality = ImageQuality.AUTO,
+    val moderation: ImageModeration = ImageModeration.AUTO,
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
 )
